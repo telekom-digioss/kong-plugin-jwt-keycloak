@@ -57,13 +57,6 @@ local function custom_helper_table_to_string(tbl)
   return result
 end
 
--------------------------------------------------------------------------------
--- custom helper function of the extended plugin "jwt-keycloak"
--- --> this is not contained in the official "jwt" pluging
--------------------------------------------------------------------------------
--- Apenas RAMO KEYCLOAK (RS256 + JWKS). A PEM deve ir direto a jwt:verify_signature;
--- jwt_parser:base64_decode() é só para partes base64url do token JWT, não para chave PEM.
--- O ramo legado (HS512) usa parse_legacy_secrets noutro sítio — não mexer aqui.
 local function custom_helper_issuer_get_keys(well_known_endpoint, cafile)
   kong.log.debug('Getting public keys from token issuer')
   local keys, err = keycloak_keys.get_issuer_keys(well_known_endpoint, cafile)
@@ -71,21 +64,18 @@ local function custom_helper_issuer_get_keys(well_known_endpoint, cafile)
       return nil, err
   end
 
-  kong.log.debug('Number of keys retrieved: ' .. table.getn(keys))
+  local decoded_keys = {}
+  for i, key in ipairs(keys) do
+      decoded_keys[i] = jwt_decoder:base64_decode(key)
+  end
+
+  kong.log.debug('Number of keys retrieved: ' .. table.getn(decoded_keys))
   return {
-      keys = keys,
+      keys = decoded_keys,
       updated_at = socket.gettime(),
   }
 end
 
--------------------------------------------------------------------------------
--- custom keycloak specific extension for the plugin "jwt-keycloak"
--- --> This is for one of the main benefits when using this plugin
---
--- This validates the token against the token issuer is the token is really
--- issued by this instance. The URL from inside the token from the "iss"
--- information is taken to connect with the token issuer instance.
--------------------------------------------------------------------------------
 local function custom_validate_token_signature(conf, jwt, second_call)
   local issuer_cache_key = 'issuer_keys_' .. jwt.claims.iss
 
