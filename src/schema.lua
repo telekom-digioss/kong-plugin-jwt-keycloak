@@ -71,6 +71,10 @@ local schema = {
           { consumer_match_claim_custom_id = { type = "boolean", default = false }, },
           { consumer_match_ignore_not_found = { type = "boolean", default = false }, },
           { cafile = { type = "string" }, },
+
+          { legacy_token_secret = { type = "string" }, },
+          { legacy_token_secret_is_base64 = { type = "boolean", default = false }, },
+          { legacy_email_claim = { type = "string", default = "email" }, },
         },
       },
     },

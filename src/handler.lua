@@ -10,6 +10,7 @@ local validate_scope = require("kong.plugins.jwt-keycloak.validators.scope").val
 local validate_roles = require("kong.plugins.jwt-keycloak.validators.roles").validate_roles
 local validate_realm_roles = require("kong.plugins.jwt-keycloak.validators.roles").validate_realm_roles
 local validate_client_roles = require("kong.plugins.jwt-keycloak.validators.roles").validate_client_roles
+local parse_legacy_secrets = require("kong.plugins.jwt-keycloak.validators.legacy_secrets").parse_legacy_secrets
 
 local re_gmatch = ngx.re.gmatch
 
@@ -153,6 +154,94 @@ function JwtKeycloakHandler:init_worker()
   kong.worker_events.register(invalidate_customer, "crud", "consumers")
 end
 
+
+-------------------------------------------------------------------------------
+-- Legacy HS512 token support
+-------------------------------------------------------------------------------
+
+local LEGACY_SECRETS_CACHE_PREFIX = "jwt_keycloak_legacy_secrets:"
+
+local function get_legacy_secrets(conf)
+  if not conf.legacy_token_secret or conf.legacy_token_secret == "" then
+    return nil
+  end
+  local cache_key = LEGACY_SECRETS_CACHE_PREFIX
+    .. tostring(conf.legacy_token_secret_is_base64) .. ":"
+    .. conf.legacy_token_secret
+  local cached, err = kong.cache:get(
+    cache_key,
+    { ttl = 300 },
+    parse_legacy_secrets,
+    conf.legacy_token_secret,
+    conf.legacy_token_secret_is_base64
+  )
+  if err then
+    kong.log.warn("jwt-keycloak: cache error for legacy secrets, parsing directly: ", err)
+    return parse_legacy_secrets(conf.legacy_token_secret, conf.legacy_token_secret_is_base64)
+  end
+  return cached
+end
+
+local function validate_legacy_token_signature(conf, jwt)
+  local secrets = get_legacy_secrets(conf)
+  if not secrets then
+    return false, { status = 401, message = "Legacy token secret not configured" }
+  end
+  for _, s in ipairs(secrets) do
+    if jwt:verify_signature(s) then
+      return true
+    end
+  end
+  return false, { status = 401, message = "Invalid token signature" }
+end
+
+local function do_legacy_authentication(conf, jwt)
+  if jwt.header.alg ~= "HS512" then
+    return false, { status = 403, message = "Invalid algorithm for legacy token" }
+  end
+
+  local ok, err = validate_legacy_token_signature(conf, jwt)
+  if not ok then
+    return false, err
+  end
+
+  local ok_claims, errors = jwt:verify_registered_claims({ "exp" })
+  if not ok_claims then
+    return false, { status = 401, message = "Token claims invalid: " .. custom_helper_table_to_string(errors) }
+  end
+
+  local claims = jwt.claims
+  local production_header = kong.request.get_header("Production")
+  local client_id
+  if production_header == "true" then
+    client_id = claims.clientId
+  else
+    client_id = claims.sandboxClientId or claims.clientId
+  end
+
+  kong.service.request.set_header("X-Auth-Type", "legacy")
+  kong.service.request.set_header("X-User-Email", claims[conf.legacy_email_claim] or "")
+  if client_id then
+    kong.service.request.set_header("X-Client-ID", tostring(client_id))
+  else
+    kong.service.request.clear_header("X-Client-ID")
+  end
+
+  kong.ctx.shared.jwt_keycloak_token = jwt
+  return true
+end
+
+local function inject_keycloak_headers(jwt)
+  local claims = jwt.claims
+  local is_m2m = not claims.email and not claims.given_name
+  if is_m2m then
+    local service_id = claims.client_id or claims.azp or claims.sub or ""
+    kong.service.request.set_header("X-Auth-Type", "m2m")
+    kong.service.request.set_header("X-Service-ID", tostring(service_id))
+  else
+    kong.service.request.set_header("X-Auth-Type", "keycloak")
+  end
+end
 
 -------------------------------------------------------------------------------
 -- Starting from here the "official" code of the community kong OSS version
@@ -336,47 +425,16 @@ end
 -- Now again module names which also exist in original "jwt" kong OSS plugin
 -------------------------------------------------------------------------------
 
-local function do_authentication(conf)
-  local token, err = retrieve_tokens(conf)
-  if err then
-    kong.log.err(err)
-    return kong.response.exit(500, { message = "An unexpected error occurred" })
-  end
-
-  local token_type = type(token)
-  if token_type ~= "string" then
-    if token_type == "nil" then
-      return false, { status = 401, message = "Unauthorized" }
-    elseif token_type == "table" then
-      return false, { status = 401, message = "Multiple tokens provided" }
-    else
-      return false, { status = 401, message = "Unrecognizable token" }
-    end
-  end
-
-  -- Decode token to find out who the consumer is
-  local jwt, err = jwt_decoder:new(token)
-  if err then
-    return false, { status = 401, message = "Bad token; " .. tostring(err) }
-  end
-
-  local claims = jwt.claims
-  local header = jwt.header
-
-  -- Verify that the issuer is allowed
-  if not validate_issuer(conf.allowed_iss, jwt.claims) then
-    return false, { status = 401, message = "Token issuer not allowed" }
-  end
-
-  local algorithm = conf.algorithm or "HS256"
+local function do_keycloak_authentication(conf, jwt)
+  local algorithm = conf.algorithm or "RS256"
 
   -- Verify "alg"
   if jwt.header.alg ~= algorithm then
     return false, { status = 403, message = "Invalid algorithm" }
   end
 
-  -- Now verify the JWT signature
-  err = custom_validate_token_signature(conf, jwt)
+  -- Verify the JWT signature against Keycloak JWKS
+  local err = custom_validate_token_signature(conf, jwt)
   if err ~= nil then
     return false, err
   end
@@ -388,8 +446,6 @@ local function do_authentication(conf)
   end
 
   -- Verify maximum expiration
-
-  -- Verify the JWT registered claims
   if conf.maximum_expiration ~= nil and conf.maximum_expiration > 0 then
     local ok, errors = jwt:check_maximum_expiration(conf.maximum_expiration)
     if not ok then
@@ -420,12 +476,45 @@ local function do_authentication(conf)
     ok, err = validate_client_roles(conf.client_roles, jwt.claims)
   end
 
-  if ok then
-    kong.ctx.shared.jwt_keycloak_token = jwt
-    return true
+  if not ok then
+    return false, { status = 403, message = "Access token does not have the required scope/role: " .. err }
   end
 
-  return false, { status = 403, message = "Access token does not have the required scope/role: " .. err }
+  inject_keycloak_headers(jwt)
+  kong.ctx.shared.jwt_keycloak_token = jwt
+  return true
+end
+
+local function do_authentication(conf)
+  local token, err = retrieve_tokens(conf)
+  if err then
+    kong.log.err(err)
+    return kong.response.exit(500, { message = "An unexpected error occurred" })
+  end
+
+  local token_type = type(token)
+  if token_type ~= "string" then
+    if token_type == "nil" then
+      return false, { status = 401, message = "Unauthorized" }
+    elseif token_type == "table" then
+      return false, { status = 401, message = "Multiple tokens provided" }
+    else
+      return false, { status = 401, message = "Unrecognizable token" }
+    end
+  end
+
+  -- Decode token to inspect header and claims before choosing a branch
+  local jwt, err = jwt_decoder:new(token)
+  if err then
+    return false, { status = 401, message = "Bad token; " .. tostring(err) }
+  end
+
+  -- Dispatch: if iss is in allowed_iss → Keycloak branch; otherwise → legacy HS512 branch
+  if validate_issuer(conf.allowed_iss, jwt.claims) then
+    return do_keycloak_authentication(conf, jwt)
+  else
+    return do_legacy_authentication(conf, jwt)
+  end
 end
 
 
