@@ -61,6 +61,9 @@ end
 -- custom helper function of the extended plugin "jwt-keycloak"
 -- --> this is not contained in the official "jwt" pluging
 -------------------------------------------------------------------------------
+-- Apenas RAMO KEYCLOAK (RS256 + JWKS). A PEM deve ir direto a jwt:verify_signature;
+-- jwt_parser:base64_decode() é só para partes base64url do token JWT, não para chave PEM.
+-- O ramo legado (HS512) usa parse_legacy_secrets noutro sítio — não mexer aqui.
 local function custom_helper_issuer_get_keys(well_known_endpoint, cafile)
   kong.log.debug('Getting public keys from token issuer')
   local keys, err = keycloak_keys.get_issuer_keys(well_known_endpoint, cafile)
@@ -68,14 +71,9 @@ local function custom_helper_issuer_get_keys(well_known_endpoint, cafile)
       return nil, err
   end
 
-  local decoded_keys = {}
-  for i, key in ipairs(keys) do
-      decoded_keys[i] = jwt_decoder:base64_decode(key)
-  end
-
-  kong.log.debug('Number of keys retrieved: ' .. table.getn(decoded_keys))
+  kong.log.debug('Number of keys retrieved: ' .. table.getn(keys))
   return {
-      keys = decoded_keys,
+      keys = keys,
       updated_at = socket.gettime(),
   }
 end
@@ -509,7 +507,8 @@ local function do_authentication(conf)
     return false, { status = 401, message = "Bad token; " .. tostring(err) }
   end
 
-  -- Dispatch: if iss is in allowed_iss → Keycloak branch; otherwise → legacy HS512 branch
+  -- Keycloak: iss ∈ allowed_iss → RS256/JWKS (comportamento original do plugin).
+  -- Legado: iss fora da lista → HS512 + secret (base64 só em legacy_token_secret na config).
   if validate_issuer(conf.allowed_iss, jwt.claims) then
     return do_keycloak_authentication(conf, jwt)
   else
