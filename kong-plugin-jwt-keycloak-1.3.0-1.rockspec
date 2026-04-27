@@ -3,7 +3,7 @@ local package_name = "kong-plugin-" .. plugin_name
 local package_version = "1.3.0"
 local rockspec_revision = "1"
 
-local github_account_name = "telekom-digioss"
+local github_account_name = "intelipost"
 local github_repo_name = package_name
 local git_checkout = package_version == "dev" and "master" or package_version
 
@@ -18,7 +18,7 @@ source = {
 
 
 description = {
-  summary = "A Kong plugin that will validate tokens issued by keycloak",
+  summary = "A Kong plugin that validates Keycloak RS256 tokens, legacy HS512 symmetric tokens, and Keycloak M2M client-credentials tokens",
   homepage = "https://"..github_account_name..".github.io/"..github_repo_name,
   license = "Apache 2.0",
 }
@@ -37,8 +37,9 @@ build = {
     ["kong.plugins."..plugin_name..".schema"]             = "src/schema.lua",
     ["kong.plugins."..plugin_name..".keycloak_keys"]      = "src/keycloak_keys.lua",
     ["kong.plugins."..plugin_name..".key_conversion"]     = "src/key_conversion.lua",
-    ["kong.plugins."..plugin_name..".validators.issuers"] = "src/validators/issuers.lua",
-    ["kong.plugins."..plugin_name..".validators.roles"]   = "src/validators/roles.lua",
-    ["kong.plugins."..plugin_name..".validators.scope"]   = "src/validators/scope.lua",
+    ["kong.plugins."..plugin_name..".validators.issuers"]        = "src/validators/issuers.lua",
+    ["kong.plugins."..plugin_name..".validators.roles"]           = "src/validators/roles.lua",
+    ["kong.plugins."..plugin_name..".validators.scope"]           = "src/validators/scope.lua",
+    ["kong.plugins."..plugin_name..".validators.legacy_secrets"]  = "src/validators/legacy_secrets.lua",
   }
 }
