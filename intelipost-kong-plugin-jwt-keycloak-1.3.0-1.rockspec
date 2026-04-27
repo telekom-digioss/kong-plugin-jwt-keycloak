@@ -1,5 +1,5 @@
 local plugin_name = "jwt-keycloak"
-local package_name = "kong-plugin-" .. plugin_name
+local package_name = "intelipost-kong-plugin-" .. plugin_name
 local package_version = "1.3.0"
 local rockspec_revision = "1"
 
